@@ -1,0 +1,357 @@
+{
+  "schema_version": 2,
+  "required_capabilities": [
+    "declarative_basic"
+  ],
+  "workspace_title": "主动消息",
+  "pages": [
+    {
+      "id": "overview",
+      "title": "运行概览",
+      "description": "查看插件运行状态、会话数量、待执行任务和最近排期。",
+      "icon": "chart",
+      "mode": "declarative",
+      "auto_refresh": true,
+      "poll_interval_seconds": 15,
+      "queries": {
+        "overview": {
+          "api": "webui_overview",
+          "version": "1"
+        }
+      },
+      "actions": {
+        "reload_plugin": {
+          "api": "webui_reload",
+          "version": "1",
+          "confirmation": "确认重载主动消息插件？这不会重启 MaiBot 进程。"
+        }
+      },
+      "content": [
+        {
+          "type": "grid",
+          "columns": 4,
+          "children": [
+            {
+              "type": "stat",
+              "label": "运行状态",
+              "value": {
+                "source": "overview",
+                "field": "overview.running"
+              }
+            },
+            {
+              "type": "stat",
+              "label": "已运行秒数",
+              "value": {
+                "source": "overview",
+                "field": "overview.uptime_seconds"
+              }
+            },
+            {
+              "type": "stat",
+              "label": "配置会话数",
+              "value": {
+                "source": "overview",
+                "field": "overview.session_count"
+              }
+            },
+            {
+              "type": "stat",
+              "label": "等待中任务数",
+              "value": {
+                "source": "overview",
+                "field": "overview.job_count"
+              }
+            }
+          ]
+        },
+        {
+          "type": "text",
+          "label": "当前时间",
+          "value": {
+            "source": "overview",
+            "field": "overview.current_time"
+          }
+        },
+        {
+          "type": "text",
+          "label": "独立管理端",
+          "value": {
+            "source": "overview",
+            "field": "overview.admin_endpoint"
+          }
+        },
+        {
+          "type": "table",
+          "label": "最近任务",
+          "value": {
+            "source": "overview",
+            "field": "jobs"
+          },
+          "columns": [
+            {
+              "field": "stream_id",
+              "label": "聊天流 ID"
+            },
+            {
+              "field": "kind",
+              "label": "任务类型"
+            },
+            {
+              "field": "due_at",
+              "label": "预计执行时间（Unix 秒）"
+            }
+          ]
+        },
+        {
+          "type": "button",
+          "label": "重载插件",
+          "action": "reload_plugin",
+          "variant": "muted"
+        }
+      ]
+    },
+    {
+      "id": "sessions",
+      "title": "会话与任务",
+      "description": "查看每个私聊或群聊的配置状态、运行时开关、未回复次数和下一次计划时间。",
+      "icon": "list",
+      "mode": "declarative",
+      "auto_refresh": true,
+      "poll_interval_seconds": 30,
+      "queries": {
+        "sessions": {
+          "api": "webui_sessions",
+          "version": "1"
+        },
+        "jobs": {
+          "api": "webui_jobs",
+          "version": "1"
+        }
+      },
+      "actions": {
+        "session_action": {
+          "api": "webui_sessions",
+          "version": "1",
+          "confirmation": "确认执行当前会话操作？保存覆写、恢复全局或取消任务会立即影响主动消息调度。",
+          "parameters": {
+            "action": {
+              "type": "string",
+              "required": true,
+              "choices": [
+                "detail",
+                "save",
+                "reset",
+                "reschedule",
+                "cancel"
+              ]
+            },
+            "stream_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 200
+            },
+            "override_json": {
+              "type": "string",
+              "required": false,
+              "max_length": 65536
+            }
+          }
+        }
+      },
+      "content": [
+        {
+          "type": "table",
+          "label": "主动消息会话",
+          "value": {
+            "source": "sessions",
+            "field": "sessions"
+          },
+          "columns": [
+            {
+              "field": "name",
+              "label": "会话名称"
+            },
+            {
+              "field": "session_type",
+              "label": "类型"
+            },
+            {
+              "field": "configured",
+              "label": "配置启用"
+            },
+            {
+              "field": "runtime_enabled",
+              "label": "运行时开启"
+            },
+            {
+              "field": "unanswered_count",
+              "label": "未回复次数"
+            },
+            {
+              "field": "next_trigger_time",
+              "label": "下次计划（Unix 秒）"
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "label": "等待中任务",
+          "value": {
+            "source": "jobs",
+            "field": "jobs"
+          },
+          "columns": [
+            {
+              "field": "stream_id",
+              "label": "聊天流 ID"
+            },
+            {
+              "field": "kind",
+              "label": "任务类型"
+            },
+            {
+              "field": "scheduled_at",
+              "label": "排期时间（Unix 秒）"
+            },
+            {
+              "field": "due_at",
+              "label": "预计执行时间（Unix 秒）"
+            }
+          ]
+        },
+        {
+          "type": "card",
+          "label": "会话覆写与任务操作",
+          "children": [
+            {
+              "type": "text",
+              "value": "先填写聊天流 ID，再选择操作。save 需要在“覆写 JSON”中填写对象；reset 会删除覆写；reschedule 会按当前配置重新计时；cancel 会取消等待任务。"
+            },
+            {
+              "type": "select",
+              "name": "action",
+              "label": "操作类型",
+              "value": "detail",
+              "options": [
+                {
+                  "label": "查看详情",
+                  "value": "detail"
+                },
+                {
+                  "label": "保存覆写",
+                  "value": "save"
+                },
+                {
+                  "label": "恢复全局",
+                  "value": "reset"
+                },
+                {
+                  "label": "重新排期",
+                  "value": "reschedule"
+                },
+                {
+                  "label": "取消任务",
+                  "value": "cancel"
+                }
+              ]
+            },
+            {
+              "type": "input",
+              "name": "stream_id",
+              "label": "聊天流 ID"
+            },
+            {
+              "type": "input",
+              "name": "override_json",
+              "label": "覆写 JSON（仅 save 使用）",
+              "value": "{}"
+            },
+            {
+              "type": "button",
+              "label": "执行会话操作",
+              "action": "session_action"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "notifications",
+      "title": "通知中心",
+      "description": "查看插件发布方最近通知、同步状态和未读数量。标记已读与立即同步可在独立管理端操作。",
+      "icon": "database",
+      "mode": "declarative",
+      "auto_refresh": true,
+      "poll_interval_seconds": 30,
+      "queries": {
+        "notifications": {
+          "api": "webui_notifications",
+          "version": "1"
+        }
+      },
+      "content": [
+        {
+          "type": "grid",
+          "columns": 3,
+          "children": [
+            {
+              "type": "stat",
+              "label": "通知总数",
+              "value": {
+                "source": "notifications",
+                "field": "meta.total"
+              }
+            },
+            {
+              "type": "stat",
+              "label": "未读通知",
+              "value": {
+                "source": "notifications",
+                "field": "meta.unread"
+              }
+            },
+            {
+              "type": "stat",
+              "label": "最近同步时间",
+              "value": {
+                "source": "notifications",
+                "field": "meta.last_sync_at"
+              }
+            }
+          ]
+        },
+        {
+          "type": "table",
+          "label": "通知列表",
+          "value": {
+            "source": "notifications",
+            "field": "items"
+          },
+          "columns": [
+            {
+              "field": "title",
+              "label": "标题"
+            },
+            {
+              "field": "type",
+              "label": "类型"
+            },
+            {
+              "field": "created_at",
+              "label": "发布时间"
+            },
+            {
+              "field": "read_status",
+              "label": "是否已读"
+            },
+            {
+              "field": "content",
+              "label": "内容"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

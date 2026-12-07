@@ -1,0 +1,70 @@
+{
+  "manifest_version": 2,
+  "id": "local.maibot-proactive-chat",
+  "version": "1.3.3",
+  "name": "主动消息",
+  "description": "把 AstrBot 主动消息插件移植到 MaiBot：支持私聊随机主动消息、群聊沉默破冰、自动触发、人格与模板、上下文、免打扰、未回复上限、分段发送、外部 TTS、通知中心、匿名遥测和独立中文管理端。",
+  "author": {
+    "name": "CharQin",
+    "url": "https://github.com/CharQin"
+  },
+  "license": "AGPL-3.0",
+  "urls": {
+    "repository": "https://github.com/CharQin/maibot_plugin_proactive_chat",
+    "homepage": "https://github.com/CharQin/maibot_plugin_proactive_chat",
+    "documentation": "https://github.com/CharQin/maibot_plugin_proactive_chat/blob/main/README.md",
+    "issues": "https://github.com/CharQin/maibot_plugin_proactive_chat/issues"
+  },
+  "changelog": "CHANGELOG.md",
+  "host_application": {
+    "min_version": "1.4.9",
+    "max_version": "1.4.99"
+  },
+  "sdk": {
+    "min_version": "2.23.0",
+    "max_version": "2.99.99"
+  },
+  "display": {
+    "icon": {
+      "type": "local",
+      "value": "logo.png",
+      "fallback": "puzzle"
+    }
+  },
+  "dependencies": [
+    {
+      "type": "python_package",
+      "name": "aiohttp",
+      "version_spec": ">=3.14.3,<4"
+    },
+    {
+      "type": "python_package",
+      "name": "pydantic",
+      "version_spec": ">=2.11.7,<3"
+    },
+    {
+      "type": "python_package",
+      "name": "tzdata",
+      "version_spec": ">=2024.1"
+    }
+  ],
+  "capabilities": [
+    "send.text",
+    "send.custom",
+    "message.get_recent",
+    "llm.generate",
+    "personality.get_current",
+    "personality.list",
+    "chat.get_all_streams",
+    "chat.get_group_streams",
+    "chat.get_private_streams",
+    "chat.open_session",
+    "component.reload_plugin"
+  ],
+  "i18n": {
+    "default_locale": "zh-CN",
+    "supported_locales": [
+      "zh-CN"
+    ]
+  }
+}
