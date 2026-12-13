@@ -14,7 +14,7 @@ from .tts import TTSService
 
 
 class SenderService:
-    """把生成文本安全地发送到 MaiBot 聊天流。"""
+    """把生成文本安全地发送到 MaiBot 聊天流，并同步到 Maisaka 对话上下文。"""
 
     def __init__(self, ctx: PluginContext, tts: TTSService) -> None:
         self.ctx = ctx
@@ -47,12 +47,13 @@ class SenderService:
             split_words = settings.get("split_words") or ["。", "？", "！", "~", "…"]
             words = [str(word) for word in split_words if str(word)]
             if not words:
-                return [text]
-            pattern = re.compile(
-                r".*?(?:" + "|".join(re.escape(word) for word in sorted(words, key=len, reverse=True)) + r")|.+$",
-                re.DOTALL,
-            )
-            segments = pattern.findall(text)
+                segments = [text]
+            else:
+                pattern = re.compile(
+                    r".*?(?:" + "|".join(re.escape(word) for word in sorted(words, key=len, reverse=True)) + r")|.+$",
+                    re.DOTALL,
+                )
+                segments = pattern.findall(text)
         else:
             raw_pattern = str(settings.get("regex") or r".*?[。？！~…\n]+|.+$")
             try:
@@ -67,12 +68,15 @@ class SenderService:
             value = value.strip()
             if value:
                 result.append(value)
-        return result or [text]
+        if result:
+            return result
+        fallback = cleanup.sub("", text).strip() if cleanup else text
+        return [fallback or text]
 
     async def interval(self, text: str, settings: dict[str, Any]) -> float:
         method = str(settings.get("interval_method") or "对数计算")
         if method == "随机":
-            raw = str(settings.get("interval") or "1.5, 3.5").replace(" ", "")
+            raw = str(settings.get("interval") or "1.5, 3.5").replace("，", ",").replace(" ", "")
             try:
                 values = [float(item) for item in raw.split(",")]
                 if len(values) != 2:
@@ -99,7 +103,8 @@ class SenderService:
             threshold = int(settings.get("words_count_threshold", 80))
         except (TypeError, ValueError):
             threshold = 80
-        if threshold >= 0 and len(text) > threshold:
+        # threshold == 0 表示不设上限，始终按规则分段；> 0 时超过该字数保持整条发送。
+        if threshold > 0 and len(text) > threshold:
             return [text]
         return self.split_text(text, settings)
 
@@ -141,11 +146,27 @@ class SenderService:
                 voice = await self.tts.synthesize(segment, tts_settings)
                 if voice:
                     try:
-                        voice_sent = bool(await self.ctx.send.custom("voice", voice, stream_id))
+                        voice_sent = bool(
+                            await self.ctx.send.custom(
+                                "voice",
+                                voice,
+                                stream_id,
+                                processed_plain_text=segment,
+                                sync_to_maisaka_history=not send_text,
+                                maisaka_source_kind="proactive_chat",
+                            )
+                        )
                     except Exception as exc:
                         self.ctx.logger.warning(f"发送语音失败，降级为文本: {exc}")
                 if not voice_sent or send_text:
-                    sent = bool(await self.ctx.send.text(segment, stream_id))
+                    sent = bool(
+                        await self.ctx.send.text(
+                            segment,
+                            stream_id,
+                            sync_to_maisaka_history=True,
+                            maisaka_source_kind="proactive_chat",
+                        )
+                    )
                     if sent:
                         success_count += 1
                 elif voice_sent:

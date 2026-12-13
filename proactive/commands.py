@@ -10,6 +10,7 @@ from maibot_sdk.context import PluginContext
 from .engine import ProactiveEngine
 from .sessions import SessionManager
 from .storage import RuntimeToggleStore
+from .time_utils import format_timestamp, load_timezone
 
 
 class CommandService:
@@ -25,6 +26,7 @@ class CommandService:
         is_terminating,
         notify=None,
         request_reload=None,
+        timezone_name: str = "Asia/Shanghai",
     ) -> None:
         self.ctx = ctx
         self.sessions = sessions
@@ -33,6 +35,7 @@ class CommandService:
         self.is_terminating = is_terminating
         self.notify = notify
         self.request_reload = request_reload
+        self.timezone = load_timezone(timezone_name)
 
     def is_admin(self, kwargs: dict[str, Any]) -> bool:
         if bool(kwargs.get("is_local_operator")):
@@ -82,12 +85,24 @@ class CommandService:
         category = self.sessions.config_category(config)
         enabled = await self.sessions.toggles.is_enabled(stream_id)
         next_time = data.get("next_trigger_time")
-        next_text = "未安排"
-        if isinstance(next_time, (int, float)) and next_time > 0:
-            import datetime
-            next_text = datetime.datetime.fromtimestamp(next_time).strftime("%Y-%m-%d %H:%M:%S")
+        active_jobs = [
+            job
+            for job in self.engine.scheduler.job_snapshot()
+            if str(job.get("stream_id") or "") == stream_id
+        ]
+        if active_jobs:
+            earliest = active_jobs[0]
+            next_text = (
+                f"{earliest.get('due_at_text') or format_timestamp(earliest.get('due_at'), self.timezone)}"
+                f"（{earliest.get('kind_label') or earliest.get('kind')}）"
+            )
+        elif isinstance(next_time, (int, float)) and next_time > 0:
+            next_text = format_timestamp(next_time, self.timezone) or "未安排"
+        else:
+            next_text = "未安排"
+        category_label = "群聊" if category == "group" else ("私聊" if category == "private" else category)
         return (
-            f"【{name}】{category}，运行时{'开启' if enabled else '关闭'}\n"
+            f"【{name}】{category_label}，运行时{'开启' if enabled else '关闭'}\n"
             f"主动消息配置：{'启用' if config.get('enable') else '停用'}\n"
             f"未回复次数：{int(data.get('unanswered_count', 0) or 0)}\n"
             f"下次计划：{next_text}"
@@ -113,7 +128,9 @@ class CommandService:
         if kind == "unknown" or not streams:
             return await self._reply(kwargs, "没有找到目标会话，请检查聊天流 ID 或配置列表。")
         if kind == "global":
-            parts = ["主动消息运行状态："]
+            toggle_state = await self.toggles.snapshot()
+            global_on = bool(toggle_state.get("global", True))
+            parts = [f"主动消息运行状态（全局开关：{'开启' if global_on else '关闭'}，共 {len(streams)} 个会话）："]
             for stream_id in streams[:30]:
                 config = await self.sessions.get_session_config(stream_id)
                 if not config:
@@ -125,6 +142,8 @@ class CommandService:
                     f"- {name}: {'开启' if enabled else '关闭'}，"
                     f"未回复 {int(data.get('unanswered_count', 0) or 0)} 次"
                 )
+            if len(streams) > 30:
+                parts.append(f"... 其余 {len(streams) - 30} 个会话请在管理端查看。")
             if len(parts) == 1:
                 parts.append("当前没有可用于主动消息的会话。")
             return await self._reply(kwargs, "\n".join(parts))
@@ -143,9 +162,9 @@ class CommandService:
             if not config:
                 results.append(f"{stream_id}: 未配置")
                 continue
-            ok = await self.engine.manual_trigger(stream_id)
+            ok, reason = await self.engine.manual_trigger_detail(stream_id)
             name = await self.sessions.get_display_name(stream_id, config)
-            results.append(f"{name}: {'已发送' if ok else '发送失败或被门禁拦截'}")
+            results.append(f"{name}: {'已发送' if ok else reason}")
         return await self._reply(kwargs, "\n".join(results))
 
     async def handle_toggle(
@@ -184,9 +203,10 @@ class CommandService:
                 config = await self.sessions.get_session_config(stream_id)
                 if config:
                     if config.get("_session_type") == "group":
-                        await self.engine.scheduler.schedule_group_silence(stream_id)
+                        await self.engine.scheduler.schedule_group_silence(stream_id, fresh=True)
                     else:
                         await self.engine.scheduler.schedule_next(stream_id, source="manual_toggle")
+                        await self.engine.scheduler.schedule_auto_trigger(stream_id, reset_baseline=True)
             else:
                 self.engine.scheduler.cancel_stream(stream_id)
             results.append(f"{name}: {'开启' if target else '关闭'}")

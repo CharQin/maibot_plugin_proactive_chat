@@ -206,6 +206,43 @@ class ContextCompatibilityTests(unittest.TestCase):
             package.proactive.context.ContextService._components_text(raw_message),
         )
 
+    def test_quiet_hours_seconds_until_end(self) -> None:
+        from datetime import datetime
+
+        package = load_package()
+        tz = package.proactive.time_utils.load_timezone("Asia/Shanghai")
+        # 02:30 处于 1-8 免打扰内，距离 08:00 为 5.5 小时 = 19800 秒
+        now = datetime(2026, 12, 13, 2, 30, 0, tzinfo=tz)
+        wait = package.proactive.time_utils.seconds_until_quiet_ends("1-8", tz, now=now)
+        self.assertEqual(19800.0, wait)
+        # 10:00 不在免打扰内
+        day = datetime(2026, 12, 13, 10, 0, 0, tzinfo=tz)
+        self.assertIsNone(package.proactive.time_utils.seconds_until_quiet_ends("1-8", tz, now=day))
+        # 全天免打扰返回 None 交由上层回退
+        self.assertIsNone(package.proactive.time_utils.seconds_until_quiet_ends("0-24", tz, now=now))
+
+    def test_persona_temporary_reply_style_selection(self) -> None:
+        package = load_package()
+        profile = {
+            "name": "艾拉",
+            "personality": "温柔安静",
+            "reply_style": "默认风格",
+            "multiple_reply_style": ["备选俏皮风格"],
+            "multiple_probability": 1.0,
+            "private_chat_prompts": "私聊提示",
+            "group_chat_prompt": "群聊提示",
+        }
+        sys_text, style = package.proactive.prompt.PromptBuilder._render_persona_blocks(
+            profile,
+            session_type="private",
+            bot_name="艾拉",
+            bot_aliases=["小艾拉"],
+        )
+        self.assertIn("你的名字是艾拉，也有人叫你小艾拉。", sys_text)
+        self.assertIn("私聊提示", sys_text)
+        self.assertNotIn("群聊提示", sys_text)
+        self.assertEqual("备选俏皮风格", style)
+
 
 class NotificationTests(unittest.IsolatedAsyncioTestCase):
     async def test_filter_sort_cache_read_and_network_failure(self) -> None:

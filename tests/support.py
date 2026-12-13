@@ -125,13 +125,15 @@ class FakeLogger:
 class FakeSend:
     def __init__(self) -> None:
         self.texts: list[tuple[str, str]] = []
+        self.text_kwargs: list[dict[str, Any]] = []
         self.customs: list[tuple[str, Any, str]] = []
+        self.custom_kwargs: list[dict[str, Any]] = []
         self.text_result = True
         self.custom_result = True
 
     async def text(self, text: str, stream_id: str, **kwargs: Any) -> bool:
-        del kwargs
         self.texts.append((str(text), str(stream_id)))
+        self.text_kwargs.append(copy.deepcopy(kwargs))
         return bool(self.text_result)
 
     async def custom(
@@ -141,8 +143,8 @@ class FakeSend:
         stream_id: str,
         **kwargs: Any,
     ) -> bool:
-        del kwargs
         self.customs.append((custom_type, data, stream_id))
+        self.custom_kwargs.append(copy.deepcopy(kwargs))
         return bool(self.custom_result)
 
 
@@ -164,15 +166,38 @@ class FakeLLM:
     def __init__(self, response: Any = None) -> None:
         self.response = response if response is not None else {"content": "你好呀"}
         self.prompts: list[Any] = []
+        self.calls: list[dict[str, Any]] = []
+        self.available_models: dict[str, Any] = {
+            "replyer": {"model_list": ["test-reply-model"]},
+            "utils": {"model_list": ["test-utils-model"]},
+        }
         self.before_generate = None
+        self.responder = None
+
+    async def get_available_models(self) -> dict[str, Any]:
+        return copy.deepcopy(self.available_models)
 
     async def generate(self, **kwargs: Any) -> Any:
         self.prompts.append(copy.deepcopy(kwargs.get("prompt")))
+        self.calls.append(copy.deepcopy(kwargs))
         if self.before_generate is not None:
             result = self.before_generate()
             if hasattr(result, "__await__"):
                 await result
+        if self.responder is not None:
+            return copy.deepcopy(self.responder(kwargs))
         return copy.deepcopy(self.response)
+
+
+class FakeConfig:
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {
+            "bot.nickname": "麦麦",
+            "bot.alias_names": ["小麦", "麦宝"],
+        }
+
+    async def get(self, key: str, default: Any = None) -> Any:
+        return copy.deepcopy(self.values.get(key, default))
 
 
 class FakePersonality:
@@ -181,7 +206,12 @@ class FakePersonality:
             {
                 "name": "麦麦",
                 "personality": "友善、自然",
-                "reply_style": "简短",
+                "behavior_style": "平时说话轻松自然",
+                "reply_style": "简短口语化",
+                "multiple_reply_style": [],
+                "multiple_probability": 0.0,
+                "group_chat_prompt": "这是群聊专属提示词",
+                "private_chat_prompts": "这是私聊专属提示词",
             }
         ]
 
@@ -219,12 +249,19 @@ class FakeContext:
         self.send = FakeSend()
         self.chat = FakeChat(self)
         self.llm = FakeLLM(llm_response)
+        self.config = FakeConfig()
         self.personality = FakePersonality()
         self.component = FakeComponent()
         self.capability_calls: list[tuple[str, dict[str, Any]]] = []
 
     async def call_capability(self, name: str, **kwargs: Any) -> Any:
         self.capability_calls.append((name, copy.deepcopy(kwargs)))
+        if name == "config.get":
+            key = str(kwargs.get("key") or "")
+            default = kwargs.get("default")
+            return {"success": True, "value": await self.config.get(key, default)}
+        if name == "llm.get_available_models":
+            return {"success": True, "models": await self.llm.get_available_models()}
         if name == "chat.get_all_streams":
             return {"streams": copy.deepcopy(self.streams)}
         if name == "chat.get_group_streams":

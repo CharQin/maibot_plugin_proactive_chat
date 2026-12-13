@@ -66,6 +66,8 @@ _MESSAGES_PARAM_RE = re.compile(
 )
 
 _OBJECT_PLACEHOLDER_RE = re.compile(r"\[\s*object\s+Object\s*\]", re.IGNORECASE)
+_THINK_BLOCK_RE = re.compile(r"<think\b[^>]*>.*?</think>", re.IGNORECASE | re.DOTALL)
+_UNCLOSED_THINK_RE = re.compile(r"<think\b[^>]*>.*\Z", re.IGNORECASE | re.DOTALL)
 
 # 载荷深度、条目与长度上限：畸形结构不应打断投递，超限一律放弃解析。
 _MAX_PAYLOAD_DEPTH = 8
@@ -326,6 +328,8 @@ def clean_llm_text(text: str, *, extract_payload: bool = True) -> str:
     )
 
     body = _remove_regions(text, regions)
+    body = _THINK_BLOCK_RE.sub("", body)
+    body = _UNCLOSED_THINK_RE.sub("", body)
     body = _SPECIAL_TOKEN_RE.sub("", body)
     body = _strip_truncated_marker(body)
     body = _clean_object_placeholders(body)

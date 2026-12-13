@@ -11,9 +11,21 @@ import random
 import time
 from datetime import datetime
 from typing import Any, Awaitable, Callable
+
 from .sessions import SessionManager
 from .storage import SessionDataStore
-from .time_utils import is_quiet_time, load_timezone, parse_quiet_ranges
+from .time_utils import (
+    format_timestamp,
+    is_quiet_time,
+    load_timezone,
+    seconds_until_quiet_ends,
+)
+
+_JOB_KIND_LABELS = {
+    "proactive": "随机主动消息",
+    "group": "群聊沉默破冰",
+    "auto": "自动触发",
+}
 
 
 class ProactiveScheduler:
@@ -58,6 +70,17 @@ class ProactiveScheduler:
         if task and not task.done():
             task.cancel()
 
+    def cancel_kind(self, stream_id: str, kind: str) -> None:
+        key = str(stream_id)
+        mapping = {
+            "proactive": self._jobs,
+            "group": self._group_jobs,
+            "auto": self._auto_jobs,
+        }.get(kind)
+        if mapping is not None:
+            self._cancel_task(mapping, key)
+        self._job_meta.pop((kind, key), None)
+
     def cancel_stream(self, stream_id: str) -> None:
         key = str(stream_id)
         self._cancel_task(self._jobs, key)
@@ -93,6 +116,23 @@ class ProactiveScheduler:
         if tasks:
             await asyncio.gather(*tasks, return_exceptions=True)
 
+    @staticmethod
+    def _is_paused_by_unanswered_limit(
+        config: dict[str, Any],
+        data: dict[str, Any],
+    ) -> bool:
+        schedule = config.get("schedule_settings", {})
+        if not isinstance(schedule, dict):
+            schedule = {}
+        try:
+            max_unanswered = int(schedule.get("max_unanswered_times", 4))
+        except (TypeError, ValueError):
+            max_unanswered = 4
+        if max_unanswered <= 0:
+            return False
+        unanswered = int(data.get("unanswered_count", 0) or 0)
+        return unanswered >= max_unanswered
+
     async def _sleep_then(
         self,
         stream_id: str,
@@ -124,11 +164,15 @@ class ProactiveScheduler:
         self._job_meta.pop((kind, stream_id), None)
         generation = self._next_generation(f"{kind}:{stream_id}")
         scheduled_at = time.time()
+        due_at = scheduled_at + max(0.0, delay)
         self._job_meta[(kind, stream_id)] = {
             "stream_id": stream_id,
             "kind": kind,
+            "kind_label": _JOB_KIND_LABELS.get(kind, kind),
             "scheduled_at": scheduled_at,
-            "due_at": scheduled_at + max(0.0, delay),
+            "scheduled_at_text": format_timestamp(scheduled_at, self.timezone),
+            "due_at": due_at,
+            "due_at_text": format_timestamp(due_at, self.timezone),
             "delay_seconds": max(0.0, delay),
         }
         mapping[stream_id] = asyncio.create_task(self._sleep_then(stream_id, delay, kind, generation))
@@ -168,9 +212,15 @@ class ProactiveScheduler:
             return
         data = await self.data.get(stream_id)
         baseline = float(data.get("auto_trigger_baseline", 0.0) or 0.0)
+        completed_baseline = float(data.get("auto_trigger_completed_baseline", 0.0) or 0.0)
         last = float(data.get("last_message_time", 0.0) or 0.0)
-        if last > baseline:
+        if last > baseline or (baseline > 0 and completed_baseline >= baseline):
             return
+        # 先标记当前静默窗口的自动触发已执行，避免失败/拦截后在定时刷新里以 delay=0 死循环重放。
+        await self.data.patch(
+            stream_id,
+            auto_trigger_completed_baseline=max(baseline, time.time()),
+        )
         await self._run_proactive(stream_id, "auto_trigger")
         await self._notify("auto_trigger_finished")
 
@@ -216,10 +266,12 @@ class ProactiveScheduler:
         if reset_counter:
             await self.data.patch(stream_id, unanswered_count=0)
         timing = self.compute_next_trigger(config)
-        delay = force_delay if force_delay is not None else timing["random_interval"]
+        delay = float(force_delay) if force_delay is not None else float(timing["random_interval"])
+        delay = max(1.0, delay)
+        next_trigger_time = time.time() + delay
         await self.data.patch(
             stream_id,
-            next_trigger_time=time.time() + delay,
+            next_trigger_time=next_trigger_time,
             last_scheduled_at=timing["scheduled_at"],
             last_schedule_min_interval_seconds=timing["min_interval"],
             last_schedule_max_interval_seconds=timing["max_interval"],
@@ -228,9 +280,46 @@ class ProactiveScheduler:
         )
         self._spawn(stream_id, delay, "proactive")
         await self._notify("scheduled")
-        return timing
+        return {**timing, "next_trigger_time": next_trigger_time, "random_interval": delay}
+
+    async def schedule_after_quiet_hours(
+        self,
+        stream_id: str,
+        config: dict[str, Any],
+    ) -> bool:
+        """在免打扰时段结束之后顺延触发；全天免打扰时回退常规间隔。"""
+        schedule = config.get("schedule_settings", {})
+        quiet_hours = str(schedule.get("quiet_hours") or "") if isinstance(schedule, dict) else ""
+        wait_seconds = seconds_until_quiet_ends(quiet_hours, self.timezone)
+        if wait_seconds is None:
+            if config.get("_session_type") == "group":
+                return await self.schedule_group_silence(stream_id, fresh=True)
+            return await self.schedule_next(stream_id, source="quiet_reschedule") is not None
+
+        # 在免打扰结束后增加 1-10 分钟随机抖动，避免所有会话在整点同时齐发。
+        jitter = random.randint(60, 600)
+        delay = wait_seconds + jitter
+        if config.get("_session_type") == "group":
+            await self.data.patch(
+                stream_id,
+                next_trigger_time=time.time() + delay,
+                schedule_source="quiet_reschedule",
+            )
+            self._spawn(stream_id, delay, "group")
+            await self._notify("scheduled")
+            return True
+        return (
+            await self.schedule_next(
+                stream_id,
+                source="quiet_reschedule",
+                force_delay=delay,
+            )
+            is not None
+        )
 
     async def schedule_auto_trigger(self, stream_id: str, *, reset_baseline: bool = True) -> bool:
+        if self._closed:
+            return False
         config = await self.sessions.get_session_config(stream_id)
         if (
             not config
@@ -241,6 +330,9 @@ class ProactiveScheduler:
         auto = config.get("auto_trigger_settings", {})
         if not isinstance(auto, dict) or not auto.get("enable_auto_trigger", False):
             return False
+        data = await self.data.get(stream_id)
+        if self._is_paused_by_unanswered_limit(config, data):
+            return False
         try:
             minutes = max(1, int(auto.get("auto_trigger_after_minutes", 5)))
         except (TypeError, ValueError):
@@ -248,13 +340,27 @@ class ProactiveScheduler:
         now = time.time()
         if reset_baseline:
             baseline = now
-            await self.data.patch(stream_id, auto_trigger_baseline=baseline)
+            await self.data.patch(
+                stream_id,
+                auto_trigger_baseline=baseline,
+                auto_trigger_completed_baseline=0.0,
+            )
         else:
-            data = await self.data.get(stream_id)
             baseline = float(data.get("auto_trigger_baseline", 0.0) or 0.0)
             if baseline <= 0:
                 baseline = now
-                await self.data.patch(stream_id, auto_trigger_baseline=baseline)
+                await self.data.patch(
+                    stream_id,
+                    auto_trigger_baseline=baseline,
+                    auto_trigger_completed_baseline=0.0,
+                )
+            else:
+                completed_baseline = float(data.get("auto_trigger_completed_baseline", 0.0) or 0.0)
+                last_bot = float(data.get("last_bot_message_time", 0.0) or 0.0)
+                last_msg = float(data.get("last_message_time", 0.0) or 0.0)
+                # 当前静默窗口已经触发过自动消息或已经发过主动消息，不再重复补建。
+                if completed_baseline >= baseline or (last_bot >= baseline and last_bot >= last_msg):
+                    return False
         delay = max(0.0, baseline + minutes * 60 - now)
         self._spawn(stream_id, delay, "auto")
         return True
@@ -266,10 +372,15 @@ class ProactiveScheduler:
         fresh: bool = False,
         use_existing_baseline: bool = True,
     ) -> bool:
+        if self._closed:
+            return False
         config = await self.sessions.get_session_config(stream_id)
         if not config or config.get("_session_type") != "group":
             return False
         if not config.get("enable", False) or not await self.sessions.toggles.is_enabled(stream_id):
+            return False
+        data = await self.data.get(stream_id)
+        if not fresh and self._is_paused_by_unanswered_limit(config, data):
             return False
         try:
             minutes = max(1, int(config.get("group_idle_trigger_minutes", 30)))
@@ -280,7 +391,6 @@ class ProactiveScheduler:
             baseline = now
             await self.data.patch(stream_id, group_silence_baseline=baseline)
         elif use_existing_baseline:
-            data = await self.data.get(stream_id)
             baseline = float(data.get("group_silence_baseline", 0.0) or 0.0)
             if baseline <= 0:
                 baseline = float(
@@ -323,12 +433,13 @@ class ProactiveScheduler:
             self_id=self_id,
             unanswered_count=0,
             next_trigger_time=None,
+            auto_trigger_completed_baseline=0.0,
         )
         if config.get("_session_type") == "group":
             await self.schedule_group_silence(stream_id, fresh=True)
         else:
             await self.schedule_next(stream_id, reset_counter=False, source="user_message")
-            await self.schedule_auto_trigger(stream_id)
+            await self.schedule_auto_trigger(stream_id, reset_baseline=True)
         await self._notify("incoming")
 
     async def on_bot_activity(self, stream_id: str) -> None:
@@ -339,8 +450,11 @@ class ProactiveScheduler:
             return
         self.cancel_stream(stream_id)
         if config.get("_session_type") == "group":
+            await self.data.patch(stream_id, last_bot_message_time=time.time())
             await self.data.remove_fields(stream_id, "next_trigger_time")
-            await self.schedule_group_silence(stream_id, fresh=True)
+            data = await self.data.get(stream_id)
+            if not self._is_paused_by_unanswered_limit(config, data):
+                await self.schedule_group_silence(stream_id, fresh=True)
         await self._notify("bot_activity")
 
     async def gate(self, stream_id: str, config: dict[str, Any]) -> tuple[bool, str]:
@@ -399,7 +513,11 @@ class ProactiveScheduler:
         now = time.time()
         for stream_id, payload in (await self.data.all()).items():
             config = await self.sessions.get_session_config(stream_id)
-            if not config:
+            if not config or not config.get("enable", False):
+                continue
+            if not await self.sessions.toggles.is_enabled(stream_id):
+                continue
+            if self._is_paused_by_unanswered_limit(config, payload):
                 continue
             if config.get("_session_type") == "group":
                 if await self.schedule_group_silence(stream_id):
@@ -428,13 +546,15 @@ class ProactiveScheduler:
                 continue
             if not await self.sessions.toggles.is_enabled(stream_id):
                 continue
+            data = await self.data.get(stream_id)
+            if self._is_paused_by_unanswered_limit(config, data):
+                continue
             if config.get("_session_type") == "group":
                 if not self.has_job(stream_id, "group"):
-                    await self.schedule_group_silence(stream_id)
-                    scheduled += 1
+                    if await self.schedule_group_silence(stream_id):
+                        scheduled += 1
                 continue
 
-            data = await self.data.get(stream_id)
             next_trigger = data.get("next_trigger_time")
             if not self.has_job(stream_id, "proactive"):
                 if isinstance(next_trigger, (int, float)) and next_trigger > time.time():

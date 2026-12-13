@@ -23,7 +23,7 @@ from .sessions import SessionManager
 from .storage import OverrideStore, RuntimeToggleStore, SessionDataStore
 from .streams import StreamResolver
 from .telemetry import TelemetryManager
-from .time_utils import load_timezone
+from .time_utils import format_timestamp, load_timezone
 from .tts import TTSService
 from .web_admin import WebAdminServer
 
@@ -65,8 +65,8 @@ class PluginRuntime:
             self.overrides,
             self.toggles,
         )
-        self.context = ContextService(ctx)
-        self.prompt = PromptBuilder(ctx)
+        self.context = ContextService(ctx, timezone_name=timezone_name)
+        self.prompt = PromptBuilder(ctx, timezone_name=timezone_name)
         self.llm = LLMService(ctx)
         self.tts = TTSService(ctx)
         self.sender = SenderService(ctx, self.tts)
@@ -98,6 +98,7 @@ class PluginRuntime:
             is_terminating=self.is_terminating,
             notify=self._notify,
             request_reload=self.request_reload,
+            timezone_name=timezone_name,
         )
         self.notifications = NotificationCenter(
             ctx,
@@ -220,6 +221,7 @@ class PluginRuntime:
                 await asyncio.sleep(60.0)
         except asyncio.CancelledError:
             raise
+
     async def _telemetry_loop(self) -> None:
         try:
             await self.telemetry.track_startup()
@@ -293,9 +295,27 @@ class PluginRuntime:
         if not stream_id or stream_id in self.sending_streams:
             return
         stream = self.streams.normalize_stream(message)
-        if not stream or not stream.get("is_group_session"):
+        is_group = bool(stream and stream.get("is_group_session"))
+        if not is_group:
+            is_group = (await self.sessions.get_session_type(stream_id)) == "group"
+        if not is_group:
             return
         await self.scheduler.on_bot_activity(stream_id)
+
+    async def enriched_job_snapshot(self) -> list[dict[str, Any]]:
+        """返回带有可读会话名称和中文时间文本的任务列表。"""
+        jobs = self.scheduler.job_snapshot()
+        name_cache: dict[str, str] = {}
+        enriched: list[dict[str, Any]] = []
+        for job in jobs:
+            item = dict(job)
+            stream_id = str(item.get("stream_id") or "")
+            if stream_id:
+                if stream_id not in name_cache:
+                    name_cache[stream_id] = await self.sessions.get_display_name(stream_id)
+                item["session_name"] = name_cache[stream_id]
+            enriched.append(item)
+        return enriched
 
     async def session_summaries(self) -> list[dict[str, Any]]:
         jobs = self.scheduler.job_snapshot()
@@ -330,7 +350,17 @@ class PluginRuntime:
                     "override_keys": list(config.get("_override_keys", []) or []),
                     "unanswered_count": int(data.get("unanswered_count", 0) or 0),
                     "next_due": next_due.get(stream_id),
+                    "next_due_text": format_timestamp(
+                        next_due.get(stream_id) or data.get("next_trigger_time"),
+                        self.timezone,
+                    )
+                    or "未安排",
                     "next_trigger_time": data.get("next_trigger_time"),
+                    "next_trigger_time_text": format_timestamp(
+                        data.get("next_trigger_time"),
+                        self.timezone,
+                    )
+                    or "未安排",
                     "last_message_time": data.get("last_message_time"),
                     "last_bot_message_time": data.get("last_bot_message_time"),
                     "last_sent_source": data.get("last_sent_source"),
@@ -376,7 +406,7 @@ class PluginRuntime:
         data = await self.data.get(stream_id)
         jobs = [
             job
-            for job in self.scheduler.job_snapshot()
+            for job in await self.enriched_job_snapshot()
             if str(job.get("stream_id") or "") == stream_id
         ]
         return {
@@ -410,7 +440,7 @@ class PluginRuntime:
             await self.scheduler.schedule_group_silence(stream_id, fresh=True)
             return
         await self.scheduler.schedule_next(stream_id, source="session_config")
-        await self.scheduler.schedule_auto_trigger(stream_id)
+        await self.scheduler.schedule_auto_trigger(stream_id, reset_baseline=True)
 
     async def save_session_config(
         self,
@@ -451,7 +481,7 @@ class PluginRuntime:
             "session": stream_id,
             "jobs": [
                 job
-                for job in self.scheduler.job_snapshot()
+                for job in await self.enriched_job_snapshot()
                 if str(job.get("stream_id") or "") == stream_id
             ],
             "message": "已按当前配置重新开始计时",
@@ -475,12 +505,14 @@ class PluginRuntime:
         jobs = self.scheduler.job_snapshot()
         notices = await self.notifications.get_payload()
         meta = notices.get("meta", {})
+        toggles = await self.toggles.snapshot()
         host = str(self.settings.get("web_admin", {}).get("host") or "127.0.0.1")
         admin_endpoint = (
             f"http://{host}:{self.web_admin.port}" if self.web_admin.is_running else "未启用"
         )
         return {
             "running": not self.is_terminating(),
+            "global_enabled": bool(toggles.get("global", True)),
             "uptime_seconds": round(time.time() - self.started_at, 1),
             "session_count": len(sessions),
             "job_count": len(jobs),
@@ -489,7 +521,8 @@ class PluginRuntime:
             "notifications_enabled": self.notifications.is_enabled(),
             "admin_endpoint": admin_endpoint,
             "next_due": jobs[0].get("due_at") if jobs else None,
-            "current_time": datetime.now(self.timezone).isoformat(),
+            "next_due_text": jobs[0].get("due_at_text") if jobs else "暂无",
+            "current_time": datetime.now(self.timezone).strftime("%Y-%m-%d %H:%M:%S"),
         }
 
     async def set_session_switch(self, stream_id: str, enabled: bool) -> None:
@@ -504,7 +537,7 @@ class PluginRuntime:
             await self.scheduler.schedule_group_silence(stream_id, fresh=True)
         else:
             await self.scheduler.schedule_next(stream_id, source="manual_toggle")
-            await self.scheduler.schedule_auto_trigger(stream_id)
+            await self.scheduler.schedule_auto_trigger(stream_id, reset_baseline=True)
 
     async def set_global_switch(self, enabled: bool) -> None:
         await self.toggles.set_global(enabled)

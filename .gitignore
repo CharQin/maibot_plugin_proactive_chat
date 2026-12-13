@@ -209,3 +209,8 @@ __marimo__/
 
 # Local upstream source archive; not distributed with the MaiBot plugin
 legacy_astrbot_src/
+
+
+# Runtime configuration must not be committed to plugin repository
+config.toml
+config_back/

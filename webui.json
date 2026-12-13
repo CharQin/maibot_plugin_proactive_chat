@@ -90,16 +90,20 @@
           },
           "columns": [
             {
+              "field": "session_name",
+              "label": "会话名称"
+            },
+            {
               "field": "stream_id",
               "label": "聊天流 ID"
             },
             {
-              "field": "kind",
+              "field": "kind_label",
               "label": "任务类型"
             },
             {
-              "field": "due_at",
-              "label": "预计执行时间（Unix 秒）"
+              "field": "due_at_text",
+              "label": "预计执行时间"
             }
           ]
         },
@@ -130,6 +134,18 @@
         }
       },
       "actions": {
+        "trigger_session": {
+          "api": "webui_trigger",
+          "version": "1",
+          "confirmation": "确认立即为该聊天流发送一条主动消息？",
+          "parameters": {
+            "stream_id": {
+              "type": "string",
+              "required": true,
+              "max_length": 200
+            }
+          }
+        },
         "session_action": {
           "api": "webui_sessions",
           "version": "1",
@@ -189,8 +205,8 @@
               "label": "未回复次数"
             },
             {
-              "field": "next_trigger_time",
-              "label": "下次计划（Unix 秒）"
+              "field": "next_due_text",
+              "label": "下次计划时间"
             }
           ]
         },
@@ -203,20 +219,24 @@
           },
           "columns": [
             {
+              "field": "session_name",
+              "label": "会话名称"
+            },
+            {
               "field": "stream_id",
               "label": "聊天流 ID"
             },
             {
-              "field": "kind",
+              "field": "kind_label",
               "label": "任务类型"
             },
             {
-              "field": "scheduled_at",
-              "label": "排期时间（Unix 秒）"
+              "field": "scheduled_at_text",
+              "label": "排期时间"
             },
             {
-              "field": "due_at",
-              "label": "预计执行时间（Unix 秒）"
+              "field": "due_at_text",
+              "label": "预计执行时间"
             }
           ]
         },
@@ -271,6 +291,11 @@
               "type": "button",
               "label": "执行会话操作",
               "action": "session_action"
+            },
+            {
+              "type": "button",
+              "label": "立即发送主动消息",
+              "action": "trigger_session"
             }
           ]
         }
@@ -290,7 +315,18 @@
           "version": "1"
         }
       },
+      "actions": {
+        "refresh_notifications": {
+          "api": "webui_refresh_notifications",
+          "version": "1"
+        }
+      },
       "content": [
+        {
+          "type": "button",
+          "label": "立即同步通知",
+          "action": "refresh_notifications"
+        },
         {
           "type": "grid",
           "columns": 3,

@@ -59,15 +59,7 @@ def parse_quiet_ranges(quiet_hours_str: str) -> list[tuple[int, int]]:
     return ranges
 
 
-def is_quiet_time(quiet_hours_str: str, tz: zoneinfo.ZoneInfo | None) -> bool:
-    """检查当前时间是否落在任免打扰时段内。"""
-    ranges = parse_quiet_ranges(quiet_hours_str)
-    if not ranges:
-        return False
-
-    # 若未提供时区则使用系统本地时间
-    now = datetime.now(tz) if tz else datetime.now()
-    hour = now.hour
+def _is_hour_quiet(hour: int, ranges: list[tuple[int, int]]) -> bool:
     for start_hour, end_hour in ranges:
         if start_hour < end_hour:
             # 同日区间，例如 1-7；end=24 时覆盖到当天结束
@@ -78,6 +70,65 @@ def is_quiet_time(quiet_hours_str: str, tz: zoneinfo.ZoneInfo | None) -> bool:
             if hour >= start_hour or hour < end_hour:
                 return True
     return False
+
+
+def is_quiet_time(
+    quiet_hours_str: str,
+    tz: zoneinfo.ZoneInfo | None,
+    *,
+    now: datetime | None = None,
+) -> bool:
+    """检查当前时间是否落在任一免打扰时段内。"""
+    ranges = parse_quiet_ranges(quiet_hours_str)
+    if not ranges:
+        return False
+
+    # 若未提供时区则使用系统本地时间
+    current = now if now is not None else (datetime.now(tz) if tz else datetime.now())
+    return _is_hour_quiet(current.hour, ranges)
+
+
+def seconds_until_quiet_ends(
+    quiet_hours_str: str,
+    tz: zoneinfo.ZoneInfo | None,
+    *,
+    now: datetime | None = None,
+) -> float | None:
+    """返回距离免打扰结束还有多少秒；未处于免打扰或全天免打扰时返回 None。"""
+    ranges = parse_quiet_ranges(quiet_hours_str)
+    if not ranges:
+        return None
+    current = now if now is not None else (datetime.now(tz) if tz else datetime.now())
+    if not _is_hour_quiet(current.hour, ranges):
+        return None
+    base_hour = current.replace(minute=0, second=0, microsecond=0)
+    for offset in range(1, 25):
+        candidate = base_hour + timedelta(hours=offset)
+        if not _is_hour_quiet(candidate.hour, ranges):
+            return max(1.0, (candidate - current).total_seconds())
+    # 全天 24 小时均处于免打扰（如 0-24），交由调用方回退到常规排期。
+    return None
+
+
+def format_timestamp(
+    value: Any,
+    tz: zoneinfo.ZoneInfo | None = None,
+    *,
+    fmt: str = "%Y-%m-%d %H:%M:%S",
+) -> str:
+    """把 Unix 时间戳或时间对象按指定时区格式化为可读文本。"""
+    if value in (None, ""):
+        return ""
+    if isinstance(value, (int, float)):
+        if float(value) <= 0:
+            return ""
+        moment = datetime.fromtimestamp(float(value), tz=timezone.utc)
+        target_tz = tz or moment.astimezone().tzinfo
+        return moment.astimezone(target_tz).strftime(fmt)
+    moment = coerce_aware_datetime(value, tz)
+    if moment is None:
+        return ""
+    return moment.strftime(fmt)
 
 
 def format_current_time(tz: zoneinfo.ZoneInfo | None = None) -> str:

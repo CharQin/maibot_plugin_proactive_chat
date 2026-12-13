@@ -19,12 +19,12 @@ from .settings import PluginConfig
 
 
 PLUGIN_ID = "local.maibot-proactive-chat"
-PLUGIN_VERSION = "1.3.3"
+PLUGIN_VERSION = "1.3.4"
 
-COMMAND_PATTERN = r"^\s*/?主动消息(?:状态|发送|开关|重载|重启)?(?:\s+.*)?$"
+COMMAND_PATTERN = r"^\s*/?主动消息(?:\s*(?:状态|发送|开关|重载|重启))?(?:\s+.*)?$"
 _COMMAND_RE = re.compile(COMMAND_PATTERN)
 _COMMAND_BODY_RE = re.compile(
-    r"^主动消息(?P<verb>状态|发送|开关|重载|重启)?(?:\s+(?P<tail>.*))?$"
+    r"^主动消息(?:\s*(?P<verb>状态|发送|开关|重载|重启))?(?:\s+(?P<tail>.*))?$"
 )
 _SWITCHES = {
     "开",
@@ -190,11 +190,14 @@ class ProactiveChatPlugin(MaiBotPlugin):
         user_info = user_info if isinstance(user_info, dict) else {}
         user_id = str(user_info.get("user_id") or "").strip()
         account_id = str(msg.get("account_id") or "").strip()
+        plain_text = str(msg.get("processed_plain_text") or msg.get("plain_text") or "").strip()
         if (
             runtime is None
             or bool(msg.get("is_notify"))
+            or bool(msg.get("is_command"))
             or not session_id
             or (user_id and user_id == account_id)
+            or (plain_text and _COMMAND_RE.match(plain_text))
         ):
             return {"action": "continue"}
         try:
@@ -289,7 +292,7 @@ class ProactiveChatPlugin(MaiBotPlugin):
         runtime = self._runtime_or_error()
         return {
             "overview": await runtime.overview(),
-            "jobs": runtime.scheduler.job_snapshot(),
+            "jobs": await runtime.enriched_job_snapshot(),
         }
 
     @API("webui_reload", description="请求 MaiBot 重载主动消息插件", version="1")
@@ -352,7 +355,7 @@ class ProactiveChatPlugin(MaiBotPlugin):
     @API("webui_jobs", description="查看当前排期任务", version="1")
     async def webui_jobs(self) -> dict[str, Any]:
         runtime = self._runtime_or_error()
-        return {"jobs": runtime.scheduler.job_snapshot()}
+        return {"jobs": await runtime.enriched_job_snapshot()}
 
     @API("webui_notifications", description="查看通知中心缓存", version="1")
     async def webui_notifications(self) -> dict[str, Any]:
@@ -365,10 +368,10 @@ class ProactiveChatPlugin(MaiBotPlugin):
         value = str(stream_id or "").strip()
         if not value:
             raise ValueError("缺少聊天流 ID")
-        ok = await runtime.engine.manual_trigger(value)
+        ok, message = await runtime.engine.manual_trigger_detail(value)
         return {
             "ok": ok,
-            "message": "主动消息已发送" if ok else "发送失败或被门禁拦截",
+            "message": message,
         }
 
     @API("webui_toggle", description="修改指定会话或全局主动消息开关", version="1")

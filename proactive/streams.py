@@ -59,8 +59,27 @@ class StreamResolver:
         stream["session_id"] = stream_id
         is_group = bool(stream.get("is_group_session"))
         chat_type = normalize_chat_type(stream.get("chat_type"))
+        if not chat_type:
+            chat_type = normalize_chat_type(stream.get("scope"))
         if chat_type:
             is_group = chat_type == "group"
+        message_info = stream.get("message_info")
+        if isinstance(message_info, dict):
+            group_info = message_info.get("group_info")
+            if isinstance(group_info, dict) and str(group_info.get("group_id") or "").strip():
+                is_group = True
+                if not stream.get("group_id"):
+                    stream["group_id"] = str(group_info.get("group_id") or "").strip()
+                if not stream.get("group_name") and group_info.get("group_name"):
+                    stream["group_name"] = str(group_info.get("group_name") or "").strip()
+            user_info = message_info.get("user_info")
+            if isinstance(user_info, dict) and not is_group:
+                if not stream.get("user_id") and user_info.get("user_id"):
+                    stream["user_id"] = str(user_info.get("user_id") or "").strip()
+                if not stream.get("user_nickname") and user_info.get("user_nickname"):
+                    stream["user_nickname"] = str(user_info.get("user_nickname") or "").strip()
+                if not stream.get("user_cardname") and user_info.get("user_cardname"):
+                    stream["user_cardname"] = str(user_info.get("user_cardname") or "").strip()
         stream["is_group_session"] = is_group
         stream["chat_type"] = "group" if is_group else "private"
         stream["user_id"] = str(stream.get("user_id") or "")
@@ -147,9 +166,19 @@ class StreamResolver:
             except Exception as exc:
                 self.ctx.logger.debug(f"读取聊天流失败（{capability}）: {exc}")
 
-        # get_all_streams 在部分宿主版本不会返回私聊，合并另外两个能力补齐。
-        collected.update(copy.deepcopy(self._remembered))
-        self._streams = collected
+        # 以入站 Hook 记住的流为兜底，再由宿主最新发现结果覆盖，避免旧缓存覆盖新鲜元数据。
+        merged: dict[str, dict[str, Any]] = copy.deepcopy(self._remembered)
+        for stream_id, stream in collected.items():
+            existing = merged.get(stream_id)
+            if existing:
+                combined = dict(existing)
+                for key, value in stream.items():
+                    if value not in (None, ""):
+                        combined[key] = value
+                merged[stream_id] = combined
+            else:
+                merged[stream_id] = stream
+        self._streams = merged
         self._loaded_at = now
         return list(copy.deepcopy(self._streams).values())
 
